@@ -17,6 +17,12 @@ python app.py
 
 Open <http://127.0.0.1:5000>.
 
+## Run tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
 ## Deploy on Render
 
 1. Push this repository to GitHub and create a Render **Web Service** from it.
@@ -25,6 +31,7 @@ Open <http://127.0.0.1:5000>.
 4. If you want tracked results to survive redeploys, attach a persistent disk and set `ALPHA_CSV_FILE` to a file path on that disk, for example `/var/data/results.csv`.
 
 The default tracker path is `data/results.csv`. Container filesystems may be ephemeral; configure persistent storage for durable history. The tracker is a lightweight CSV and is intended for a single small deployment, not concurrent/high-volume use.
+CSV files under `data/` are ignored by Git so locally tracked results are not accidentally committed.
 
 ## Inputs
 

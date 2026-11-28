@@ -1,4 +1,5 @@
 import csv
+import math
 import os
 import threading
 from datetime import datetime, timezone
@@ -8,6 +9,7 @@ from flask import Flask, redirect, render_template, request, url_for
 from alpha_ai_final import AlphaAIv2, Team, CSV_FILE, init_tracker
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
 init_tracker()
 ai = AlphaAIv2()
 _csv_lock = threading.Lock()
@@ -23,20 +25,25 @@ def get_stats():
         except (OSError, csv.Error):
             rows = []
 
-    valid_rows = [row for row in rows if row.get("result") in {"WON", "LOST"}]
-    wins = sum(row.get("result") == "WON" for row in valid_rows)
-    profit = 0.0
-    staked = 0.0
-    for row in valid_rows:
+    settled_rows = []
+    for row in rows:
+        if row.get("result") not in {"WON", "LOST"}:
+            continue
         try:
-            profit += float(row.get("profit") or 0)
-            staked += float(row.get("stake") or 0)
+            row_profit = float(row.get("profit") or "")
+            row_stake = float(row.get("stake") or "")
         except (TypeError, ValueError):
             continue
+        if not math.isfinite(row_profit) or not math.isfinite(row_stake) or row_stake <= 0:
+            continue
+        settled_rows.append((row, row_profit, row_stake))
 
-    win_rate = round(wins / len(valid_rows) * 100, 1) if valid_rows else 0
+    wins = sum(row.get("result") == "WON" for row, _, _ in settled_rows)
+    profit = math.fsum(row_profit for _, row_profit, _ in settled_rows)
+    staked = math.fsum(row_stake for _, _, row_stake in settled_rows)
+    win_rate = round(wins / len(settled_rows) * 100, 1) if settled_rows else 0
     roi = round(profit / staked * 100, 1) if staked else 0
-    return rows, win_rate, roi, len(valid_rows), profit
+    return rows, win_rate, roi, len(settled_rows), profit
 
 
 def page(result=None, error=None, values=None, status=200):
@@ -59,7 +66,7 @@ def parse_team(form, prefix, label):
             value = int(raw) if integer else float(raw)
         except (TypeError, ValueError):
             raise ValueError(f"{label} {title} must be a number.")
-        if not low <= value <= high:
+        if not math.isfinite(value) or not low <= value <= high:
             raise ValueError(f"{label} {title} must be between {low} and {high}.")
         return value
 
@@ -86,7 +93,7 @@ def predict():
         home_team = parse_team(form, "h", "home")
         away_team = parse_team(form, "a", "away")
         bankroll = float(form.get("bankroll", "1000") or 1000)
-        if not 0 < bankroll <= 1_000_000_000:
+        if not math.isfinite(bankroll) or not 0 < bankroll <= 1_000_000_000:
             raise ValueError("Bankroll must be greater than 0 and no more than 1,000,000,000.")
 
         probability, confidence, pick, home_xg, away_xg = ai.predict_btts(home_team, away_team)
@@ -122,7 +129,9 @@ def add():
         profit = float(form.get("profit", ""))
     except (TypeError, ValueError):
         return page(error="Odds, stake, and profit must be valid numbers.", status=400)
-    if not (1 <= odds <= 10000 and 0 < stake <= 1_000_000_000 and abs(profit) <= 1_000_000_000):
+    if not all(math.isfinite(value) for value in (odds, stake, profit)) or not (
+        1 <= odds <= 10000 and 0 < stake <= 1_000_000_000 and abs(profit) <= 1_000_000_000
+    ):
         return page(error="Check the limits: odds 1–10,000, stake greater than 0, and profit within ±1,000,000,000.", status=400)
 
     with _csv_lock:
@@ -138,6 +147,11 @@ def add():
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.errorhandler(413)
+def request_too_large(_error):
+    return page(error="The submitted form is too large.", status=413)
 
 
 if __name__ == "__main__":
